@@ -2,6 +2,7 @@ package pkcs11
 
 import (
 	"crypto"
+	"crypto/ecdsa"
 	"crypto/rsa"
 	"crypto/sha256"
 	"crypto/x509"
@@ -10,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math/big"
 	"strings"
 	"sync"
 
@@ -45,7 +47,8 @@ func (ps *Signer) Sign(rand io.Reader, digest []byte, opts crypto.SignerOpts) ([
 	var mechanism []*pkcs11.Mechanism
 	var dataToSign []byte
 
-	if _, ok := ps.cert.PublicKey.(*rsa.PublicKey); ok {
+	switch key := ps.cert.PublicKey.(type) {
+	case *rsa.PublicKey:
 		var digestInfo struct {
 			AlgorithmIdentifier struct {
 				Algorithm  asn1.ObjectIdentifier
@@ -67,11 +70,30 @@ func (ps *Signer) Sign(rand io.Reader, digest []byte, opts crypto.SignerOpts) ([
 		mechanism = []*pkcs11.Mechanism{
 			pkcs11.NewMechanism(pkcs11.CKM_RSA_PKCS, nil),
 		}
-	} else {
-		dataToSign = digest
+	case *ecdsa.PublicKey:
 		mechanism = []*pkcs11.Mechanism{
-			pkcs11.NewMechanism(pkcs11.CKM_SHA256_RSA_PKCS, nil),
+			pkcs11.NewMechanism(pkcs11.CKM_ECDSA, nil),
 		}
+
+		if err := ps.p.SignInit(ps.session, mechanism, ps.keyHandle); err != nil {
+			return nil, fmt.Errorf("SignInit failed: %w", err)
+		}
+
+		signature, err := ps.p.Sign(ps.session, digest)
+		if err != nil {
+			return nil, fmt.Errorf("Sign failed: %w", err)
+		}
+
+		width := (key.Curve.Params().N.BitLen() + 7) / 8
+		if len(signature) != 2*width {
+			return nil, fmt.Errorf("invalid ECDSA signature length: got %d, want %d", len(signature), 2*width)
+		}
+		r := new(big.Int).SetBytes(signature[:width])
+		s := new(big.Int).SetBytes(signature[width:])
+
+		return asn1.Marshal(struct{ R, S *big.Int }{r, s})
+	default:
+		return nil, fmt.Errorf("unsupported PKCS#11 public key type: %T", ps.cert.PublicKey)
 	}
 
 	err := ps.p.SignInit(ps.session, mechanism, ps.keyHandle)
