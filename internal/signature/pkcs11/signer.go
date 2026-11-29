@@ -2,6 +2,7 @@ package pkcs11
 
 import (
 	"crypto"
+	"crypto/ecdsa"
 	"crypto/rsa"
 	"crypto/sha256"
 	"crypto/x509"
@@ -9,6 +10,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
+	"math/big"
 	"strings"
 	"sync"
 
@@ -19,13 +22,14 @@ import (
 var errPINLocked = errors.New("the token's PIN is locked")
 
 type Signer struct {
-	cert       *x509.Certificate
-	keyHandle  pkcs11.ObjectHandle
-	session    pkcs11.SessionHandle
-	p          *pkcs11.Ctx
-	modulePath string
-	mu         sync.Mutex
-	closed     bool
+	cert               *x509.Certificate
+	keyHandle          pkcs11.ObjectHandle
+	session            pkcs11.SessionHandle
+	p                  *pkcs11.Ctx
+	modulePath         string
+	ownsInitialization bool
+	mu                 sync.Mutex
+	closed             bool
 }
 
 func (ps *Signer) Public() crypto.PublicKey {
@@ -43,7 +47,8 @@ func (ps *Signer) Sign(rand io.Reader, digest []byte, opts crypto.SignerOpts) ([
 	var mechanism []*pkcs11.Mechanism
 	var dataToSign []byte
 
-	if _, ok := ps.cert.PublicKey.(*rsa.PublicKey); ok {
+	switch key := ps.cert.PublicKey.(type) {
+	case *rsa.PublicKey:
 		var digestInfo struct {
 			AlgorithmIdentifier struct {
 				Algorithm  asn1.ObjectIdentifier
@@ -65,11 +70,30 @@ func (ps *Signer) Sign(rand io.Reader, digest []byte, opts crypto.SignerOpts) ([
 		mechanism = []*pkcs11.Mechanism{
 			pkcs11.NewMechanism(pkcs11.CKM_RSA_PKCS, nil),
 		}
-	} else {
-		dataToSign = digest
+	case *ecdsa.PublicKey:
 		mechanism = []*pkcs11.Mechanism{
-			pkcs11.NewMechanism(pkcs11.CKM_SHA256_RSA_PKCS, nil),
+			pkcs11.NewMechanism(pkcs11.CKM_ECDSA, nil),
 		}
+
+		if err := ps.p.SignInit(ps.session, mechanism, ps.keyHandle); err != nil {
+			return nil, fmt.Errorf("SignInit failed: %w", err)
+		}
+
+		signature, err := ps.p.Sign(ps.session, digest)
+		if err != nil {
+			return nil, fmt.Errorf("Sign failed: %w", err)
+		}
+
+		width := (key.Curve.Params().N.BitLen() + 7) / 8
+		if len(signature) != 2*width {
+			return nil, fmt.Errorf("invalid ECDSA signature length: got %d, want %d", len(signature), 2*width)
+		}
+		r := new(big.Int).SetBytes(signature[:width])
+		s := new(big.Int).SetBytes(signature[width:])
+
+		return asn1.Marshal(struct{ R, S *big.Int }{r, s})
+	default:
+		return nil, fmt.Errorf("unsupported PKCS#11 public key type: %T", ps.cert.PublicKey)
 	}
 
 	err := ps.p.SignInit(ps.session, mechanism, ps.keyHandle)
@@ -104,8 +128,10 @@ func (ps *Signer) Close() error {
 		if err := ps.p.CloseSession(ps.session); err != nil {
 			errs = append(errs, fmt.Errorf("close session: %w", err))
 		}
-		if err := ps.p.Finalize(); err != nil {
-			errs = append(errs, fmt.Errorf("finalize: %w", err))
+		if ps.ownsInitialization {
+			if err := ps.p.Finalize(); err != nil {
+				errs = append(errs, fmt.Errorf("finalize: %w", err))
+			}
 		}
 		ps.p.Destroy()
 	}
@@ -123,23 +149,28 @@ func GetSignerFromCertificate(modulePath, fingerprint string, pin string) (*Sign
 		return nil, fmt.Errorf("failed to load PKCS#11 module: %s", modulePath)
 	}
 
-	var initialized bool
+	var ownsInitialization bool
 	var returnedSigner *Signer
 
 	defer func() {
 		if returnedSigner != nil {
 			return
 		}
-		if initialized {
+		if ownsInitialization {
 			p.Finalize()
 		}
 		p.Destroy()
 	}()
 
-	if err := p.Initialize(); err != nil {
+	switch err := p.Initialize(); err {
+	case nil:
+		ownsInitialization = true
+	case pkcs11.Error(pkcs11.CKR_CRYPTOKI_ALREADY_INITIALIZED):
+		slog.Debug("PKCS#11 module already initialized",
+			"module", modulePath)
+	default:
 		return nil, fmt.Errorf("failed to initialize PKCS#11: %w", err)
 	}
-	initialized = true
 
 	slots, err := p.GetSlotList(true)
 	if err != nil {
@@ -172,6 +203,7 @@ func GetSignerFromCertificate(modulePath, fingerprint string, pin string) (*Sign
 
 		if signer != nil {
 			signer.modulePath = modulePath
+			signer.ownsInitialization = ownsInitialization
 			returnedSigner = signer
 			return signer, nil
 		}

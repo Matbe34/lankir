@@ -3,6 +3,7 @@ package pkcs11
 import (
 	"crypto/x509"
 	"fmt"
+	"log/slog"
 	"os"
 	"strings"
 
@@ -21,13 +22,25 @@ func LoadCertificatesFromModules(modulePaths []string) ([]types.Certificate, err
 
 	for _, modulePath := range modulePaths {
 		if err := validatePKCS11Module(modulePath); err != nil {
+			slog.Debug("skipping PKCS#11 module",
+				"module", modulePath,
+				"error", err)
 			continue
 		}
 
 		moduleCerts, err := loadCertificatesFromModule(modulePath)
-		if err == nil {
-			certs = append(certs, moduleCerts...)
+		if err != nil {
+			slog.Warn("failed to enumerate PKCS#11 certificates",
+				"module", modulePath,
+				"error", err)
+			continue
 		}
+
+		slog.Debug("PKCS#11 certificates loaded",
+			"module", modulePath,
+			"count", len(moduleCerts))
+
+		certs = append(certs, moduleCerts...)
 	}
 
 	return certs, nil
@@ -79,10 +92,15 @@ func loadCertificatesFromModule(modulePath string) ([]types.Certificate, error) 
 	}
 	defer p.Destroy()
 
-	if err := p.Initialize(); err != nil {
+	switch err := p.Initialize(); err {
+	case nil:
+		defer p.Finalize()
+	case pkcs11.Error(pkcs11.CKR_CRYPTOKI_ALREADY_INITIALIZED):
+		slog.Debug("PKCS#11 module already initialized",
+			"module", modulePath)
+	default:
 		return certs, fmt.Errorf("failed to initialize PKCS#11 module: %w", err)
 	}
-	defer p.Finalize()
 
 	slots, err := p.GetSlotList(true)
 	if err != nil {
