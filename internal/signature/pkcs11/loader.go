@@ -92,10 +92,15 @@ func loadCertificatesFromModule(modulePath string) ([]types.Certificate, error) 
 	}
 	defer p.Destroy()
 
-	if err := p.Initialize(); err != nil {
+	switch err := p.Initialize(); err {
+	case nil:
+		defer p.Finalize()
+	case pkcs11.Error(pkcs11.CKR_CRYPTOKI_ALREADY_INITIALIZED):
+		slog.Debug("PKCS#11 module already initialized",
+			"module", modulePath)
+	default:
 		return certs, fmt.Errorf("failed to initialize PKCS#11 module: %w", err)
 	}
-	defer p.Finalize()
 
 	slots, err := p.GetSlotList(true)
 	if err != nil {
