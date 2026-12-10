@@ -1,3 +1,19 @@
+# Release v1.1.3
+
+**Release Date:** TBD
+
+---
+
+## Fixed
+
+- An SVG logo in a signature profile showed in the preview but was missing
+  from the signed PDF. SVG, WebP, GIF and other images are now converted when
+  you choose them, so the logo appears. If an image can't be read, Lankir says
+  so instead of leaving the logo out. Profiles that already have an SVG logo
+  need it chosen again.
+
+---
+
 # Release v1.1.2
 
 **Release Date:** 2026-11-18
