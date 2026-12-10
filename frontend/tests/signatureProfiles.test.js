@@ -55,6 +55,66 @@ describe('profile editor', () => {
     expect(saved.location).toBe('Barcelona, Spain');
   });
 
+  it('stores an SVG logo as PNG, since the signer only decodes PNG and JPEG', async () => {
+    const drawn = [];
+    vi.stubGlobal('Image', class {
+      naturalWidth = 64;
+      naturalHeight = 32;
+      set src(v) { this._src = v; queueMicrotask(() => this.onload()); }
+      get src() { return this._src; }
+    });
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({ drawImage: (...a) => drawn.push(a) });
+    vi.spyOn(HTMLCanvasElement.prototype, 'toDataURL').mockImplementation(function (type) {
+      return `data:${type};base64,${this.width}x${this.height}`;
+    });
+    try {
+      $('addProfileBtn').click();
+      $('profileName').value = 'Logo';
+      $('profileVisibility').value = 'visible';
+      $('profileShowIcon').checked = true;
+      const svg = new File(['<svg xmlns="http://www.w3.org/2000/svg"/>'], 'logo.svg', { type: 'image/svg+xml' });
+      Object.defineProperty($('profileIconFile'), 'files', { value: [svg], configurable: true });
+      $('profileIconFile').dispatchEvent(new Event('change'));
+      await vi.waitFor(() => expect(drawn).toHaveLength(1));
+      $('profileEditorSave').click();
+      await vi.waitFor(() => expect(SignatureService.SaveSignatureProfile).toHaveBeenCalled());
+      expect(SignatureService.SaveSignatureProfile.mock.calls[0][0].appearance.logoPath).toBe('data:image/png;base64,512x256');
+    } finally {
+      vi.unstubAllGlobals();
+      vi.restoreAllMocks();
+    }
+  });
+
+  it('says so, and stores no logo, when an image cannot be turned into PNG', async () => {
+    const { showMessage } = await import('../src/js/messageDialog.js');
+    showMessage.mockClear();
+    vi.stubGlobal('Image', class {
+      naturalWidth = 64;
+      naturalHeight = 32;
+      set src(v) { queueMicrotask(() => this.onload()); }
+    });
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({ drawImage() {} });
+    vi.spyOn(HTMLCanvasElement.prototype, 'toDataURL').mockImplementation(() => {
+      throw new DOMException('tainted', 'SecurityError');
+    });
+    try {
+      $('addProfileBtn').click();
+      $('profileName').value = 'Logo';
+      $('profileVisibility').value = 'visible';
+      $('profileShowIcon').checked = true;
+      const svg = new File(['<svg xmlns="http://www.w3.org/2000/svg"/>'], 'logo.svg', { type: 'image/svg+xml' });
+      Object.defineProperty($('profileIconFile'), 'files', { value: [svg], configurable: true });
+      $('profileIconFile').dispatchEvent(new Event('change'));
+      await vi.waitFor(() => expect(showMessage).toHaveBeenCalledWith(expect.stringContaining('could not be read'), 'Unsupported image', 'warning'));
+      $('profileEditorSave').click();
+      await vi.waitFor(() => expect(SignatureService.SaveSignatureProfile).toHaveBeenCalled());
+      expect(SignatureService.SaveSignatureProfile.mock.calls[0][0].appearance.logoPath).toBe('');
+    } finally {
+      vi.unstubAllGlobals();
+      vi.restoreAllMocks();
+    }
+  });
+
   it('says a profile without a default position starts the box centred, as initialBox places it', () => {
     const help = $('profileDefinePosition').closest('.pref-row').querySelector('.pref-help').textContent;
     expect(help).toBe('Off: the box starts in the middle of the current page');

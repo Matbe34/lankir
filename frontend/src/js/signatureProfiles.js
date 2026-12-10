@@ -14,6 +14,37 @@ let currentIconDataUrl = null;
 const $ = (id) => document.getElementById(id);
 const toggle = (el, show) => el?.classList.toggle('hidden', !show);
 
+const LOGO_RASTER_SIZE = 512;
+
+// The signer decodes the logo in Go, which only reliably reads PNG and JPEG,
+// so anything else (SVG, WebP, GIF…) is rasterized here first.
+function toPngOrJpeg(dataUrl, type) {
+    if (type === 'image/png' || type === 'image/jpeg') return Promise.resolve(dataUrl);
+    return new Promise((resolve, reject) => {
+        const img = new Image();
+        img.onload = () => {
+            try {
+                const w = img.naturalWidth || LOGO_RASTER_SIZE;
+                const h = img.naturalHeight || LOGO_RASTER_SIZE;
+                // SVG has no fixed resolution: draw it large enough to stay sharp in the stamp.
+                // Other formats are only shrunk, so the PNG stays small.
+                const fit = LOGO_RASTER_SIZE / Math.max(w, h);
+                const scale = type === 'image/svg+xml' ? fit : Math.min(1, fit);
+                const canvas = document.createElement('canvas');
+                canvas.width = Math.max(1, Math.round(w * scale));
+                canvas.height = Math.max(1, Math.round(h * scale));
+                canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
+                // Throws on a tainted canvas (WebKit taints SVGs with <foreignObject>).
+                resolve(canvas.toDataURL('image/png'));
+            } catch (err) {
+                reject(err);
+            }
+        };
+        img.onerror = reject;
+        img.src = dataUrl;
+    });
+}
+
 /** Initializes the signature profiles editor and add button. */
 export function initSignatureProfiles() {
     setupProfileEditor();
@@ -133,8 +164,14 @@ function setupProfileEditor() {
             return;
         }
         const reader = new FileReader();
-        reader.onload = (event) => {
-            currentIconDataUrl = event.target.result;
+        reader.onload = async (event) => {
+            try {
+                currentIconDataUrl = await toPngOrJpeg(event.target.result, file.type);
+            } catch {
+                await showMessage('This image could not be read. Choose a PNG, JPEG or SVG file.', 'Unsupported image', 'warning');
+                iconFileInput.value = '';
+                return;
+            }
             updatePreview();
         };
         reader.readAsDataURL(file);
