@@ -36,10 +36,6 @@ func LoadCertificatesFromModules(modulePaths []string) ([]types.Certificate, err
 			continue
 		}
 
-		slog.Debug("PKCS#11 certificates loaded",
-			"module", modulePath,
-			"count", len(moduleCerts))
-
 		certs = append(certs, moduleCerts...)
 	}
 
@@ -96,8 +92,7 @@ func loadCertificatesFromModule(modulePath string) ([]types.Certificate, error) 
 	case nil:
 		defer p.Finalize()
 	case pkcs11.Error(pkcs11.CKR_CRYPTOKI_ALREADY_INITIALIZED):
-		slog.Debug("PKCS#11 module already initialized",
-			"module", modulePath)
+		// Another user in this process (NSS) initialized it; not ours to finalize.
 	default:
 		return certs, fmt.Errorf("failed to initialize PKCS#11 module: %w", err)
 	}
