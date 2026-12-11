@@ -2,6 +2,7 @@ package pkcs11
 
 import (
 	"crypto"
+	"crypto/ecdsa"
 	"crypto/rsa"
 	"crypto/sha256"
 	"crypto/x509"
@@ -9,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math/big"
 	"strings"
 	"sync"
 
@@ -19,13 +21,14 @@ import (
 var errPINLocked = errors.New("the token's PIN is locked")
 
 type Signer struct {
-	cert       *x509.Certificate
-	keyHandle  pkcs11.ObjectHandle
-	session    pkcs11.SessionHandle
-	p          *pkcs11.Ctx
-	modulePath string
-	mu         sync.Mutex
-	closed     bool
+	cert               *x509.Certificate
+	keyHandle          pkcs11.ObjectHandle
+	session            pkcs11.SessionHandle
+	p                  *pkcs11.Ctx
+	modulePath         string
+	ownsInitialization bool
+	mu                 sync.Mutex
+	closed             bool
 }
 
 func (ps *Signer) Public() crypto.PublicKey {
@@ -43,7 +46,8 @@ func (ps *Signer) Sign(rand io.Reader, digest []byte, opts crypto.SignerOpts) ([
 	var mechanism []*pkcs11.Mechanism
 	var dataToSign []byte
 
-	if _, ok := ps.cert.PublicKey.(*rsa.PublicKey); ok {
+	switch ps.cert.PublicKey.(type) {
+	case *rsa.PublicKey:
 		var digestInfo struct {
 			AlgorithmIdentifier struct {
 				Algorithm  asn1.ObjectIdentifier
@@ -65,11 +69,13 @@ func (ps *Signer) Sign(rand io.Reader, digest []byte, opts crypto.SignerOpts) ([
 		mechanism = []*pkcs11.Mechanism{
 			pkcs11.NewMechanism(pkcs11.CKM_RSA_PKCS, nil),
 		}
-	} else {
+	case *ecdsa.PublicKey:
 		dataToSign = digest
 		mechanism = []*pkcs11.Mechanism{
-			pkcs11.NewMechanism(pkcs11.CKM_SHA256_RSA_PKCS, nil),
+			pkcs11.NewMechanism(pkcs11.CKM_ECDSA, nil),
 		}
+	default:
+		return nil, fmt.Errorf("unsupported PKCS#11 public key type: %T", ps.cert.PublicKey)
 	}
 
 	err := ps.p.SignInit(ps.session, mechanism, ps.keyHandle)
@@ -82,7 +88,45 @@ func (ps *Signer) Sign(rand io.Reader, digest []byte, opts crypto.SignerOpts) ([
 		return nil, fmt.Errorf("Sign failed: %w", err)
 	}
 
+	if key, ok := ps.cert.PublicKey.(*ecdsa.PublicKey); ok {
+		return rawECDSAToASN1(key, signature)
+	}
 	return signature, nil
+}
+
+// rawECDSAToASN1 turns a CKM_ECDSA signature (r and s, each left-padded to
+// the curve's byte width) into the ASN.1 DER form crypto.Signer returns.
+func rawECDSAToASN1(key *ecdsa.PublicKey, raw []byte) ([]byte, error) {
+	width := (key.Curve.Params().N.BitLen() + 7) / 8
+	if len(raw) != 2*width {
+		return nil, fmt.Errorf("invalid ECDSA signature length: got %d, want %d", len(raw), 2*width)
+	}
+	r := new(big.Int).SetBytes(raw[:width])
+	s := new(big.Int).SetBytes(raw[width:])
+	return asn1.Marshal(struct{ R, S *big.Int }{r, s})
+}
+
+type tokenLogin interface {
+	Login(session pkcs11.SessionHandle, userType uint, pin string) error
+	Logout(session pkcs11.SessionHandle) error
+}
+
+// loginWithPIN logs in so that the token really checks pin. Login state is
+// shared by every session on the token, so another session in this process
+// (NSS keeps one open) can have left it logged in; logging out first makes
+// the token verify the PIN instead of answering "already logged in".
+func loginWithPIN(t tokenLogin, session pkcs11.SessionHandle, pin string) error {
+	_ = t.Logout(session)
+	switch err := t.Login(session, pkcs11.CKU_USER, pin); err {
+	case nil:
+		return nil
+	case pkcs11.Error(pkcs11.CKR_PIN_INCORRECT), pkcs11.Error(pkcs11.CKR_PIN_LEN_RANGE):
+		return fmt.Errorf("token login failed: %w", types.ErrIncorrectPIN)
+	case pkcs11.Error(pkcs11.CKR_PIN_LOCKED):
+		return errPINLocked
+	default:
+		return fmt.Errorf("failed to login to token: %w", err)
+	}
 }
 
 func (ps *Signer) Certificate() *x509.Certificate {
@@ -101,11 +145,15 @@ func (ps *Signer) Close() error {
 	var errs []error
 
 	if ps.p != nil && ps.session != 0 {
+		// Another session (NSS's) would otherwise keep the token logged in.
+		_ = ps.p.Logout(ps.session)
 		if err := ps.p.CloseSession(ps.session); err != nil {
 			errs = append(errs, fmt.Errorf("close session: %w", err))
 		}
-		if err := ps.p.Finalize(); err != nil {
-			errs = append(errs, fmt.Errorf("finalize: %w", err))
+		if ps.ownsInitialization {
+			if err := ps.p.Finalize(); err != nil {
+				errs = append(errs, fmt.Errorf("finalize: %w", err))
+			}
 		}
 		ps.p.Destroy()
 	}
@@ -123,23 +171,27 @@ func GetSignerFromCertificate(modulePath, fingerprint string, pin string) (*Sign
 		return nil, fmt.Errorf("failed to load PKCS#11 module: %s", modulePath)
 	}
 
-	var initialized bool
+	var ownsInitialization bool
 	var returnedSigner *Signer
 
 	defer func() {
 		if returnedSigner != nil {
 			return
 		}
-		if initialized {
+		if ownsInitialization {
 			p.Finalize()
 		}
 		p.Destroy()
 	}()
 
-	if err := p.Initialize(); err != nil {
+	switch err := p.Initialize(); err {
+	case nil:
+		ownsInitialization = true
+	case pkcs11.Error(pkcs11.CKR_CRYPTOKI_ALREADY_INITIALIZED):
+		// Another user in this process (NSS) initialized it; not ours to finalize.
+	default:
 		return nil, fmt.Errorf("failed to initialize PKCS#11: %w", err)
 	}
-	initialized = true
 
 	slots, err := p.GetSlotList(true)
 	if err != nil {
@@ -172,6 +224,7 @@ func GetSignerFromCertificate(modulePath, fingerprint string, pin string) (*Sign
 
 		if signer != nil {
 			signer.modulePath = modulePath
+			signer.ownsInitialization = ownsInitialization
 			returnedSigner = signer
 			return signer, nil
 		}
@@ -254,24 +307,15 @@ func tryFindSignerInSlot(p *pkcs11.Ctx, session pkcs11.SessionHandle, fingerprin
 	}
 
 	if pin != "" {
-		switch err := p.Login(session, pkcs11.CKU_USER, pin); err {
-		case nil, pkcs11.Error(pkcs11.CKR_USER_ALREADY_LOGGED_IN):
-		case pkcs11.Error(pkcs11.CKR_PIN_INCORRECT), pkcs11.Error(pkcs11.CKR_PIN_LEN_RANGE):
-			return nil, fmt.Errorf("token login failed: %w", types.ErrIncorrectPIN)
-		case pkcs11.Error(pkcs11.CKR_PIN_LOCKED):
-			return nil, errPINLocked
-		default:
-			return nil, fmt.Errorf("failed to login to token: %w", err)
+		if err := loginWithPIN(p, session, pin); err != nil {
+			return nil, err
 		}
 	}
 
 	keyHandle, err := findPrivateKey(p, session, certID, certLabel)
-	if err != nil {
+	if err != nil || keyHandle == 0 {
+		_ = p.Logout(session)
 		return nil, err
-	}
-
-	if keyHandle == 0 {
-		return nil, nil
 	}
 
 	return &Signer{
