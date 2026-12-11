@@ -1,3 +1,21 @@
+# Release v1.1.4
+
+**Release Date:** TBD
+
+---
+
+## Fixed
+
+- Smart cards with ECDSA keys, such as the Finnish FinEID card, couldn't sign.
+  They now do. A card is also no longer missed when the system certificate
+  store (NSS) has already loaded the card's driver. Thanks to @uduntuntu for the fix and for testing
+  it on a real card.
+- After a wrong PIN, pressing Sign again on the emptied field replaced "Wrong
+  PIN or password" with "Enter the PIN or password", so a wrong PIN could look
+  like a missing one. The wrong-PIN message now stays until you type.
+
+---
+
 # Release v1.1.3
 
 **Release Date:** 2026-12-10
