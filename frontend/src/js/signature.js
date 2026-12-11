@@ -477,7 +477,8 @@ async function submit(saveAs) {
     const pin = pinInput.value;
 
     if (cert.requiresPin && !pin) {
-        showPinError('Enter the PIN or password for this certificate.');
+        // A wrong PIN empties the field; pressing Sign again shouldn't hide why.
+        if (!byId('signPinError').textContent) showPinError('Enter the PIN or password for this certificate.');
         pinInput.focus();
         return;
     }

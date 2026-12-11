@@ -291,6 +291,19 @@ describe('sign panel', () => {
     expect(settings).toMatchObject({ lastCertificateFingerprint: 'a', lastSignatureProfileId: 'inv' });
   });
 
+  it('keeps saying the PIN was wrong when Sign is pressed again on the emptied field', async () => {
+    await openPanel([cert('a', { requiresPin: true })]);
+    SignatureService.SignPDF.mockRejectedValueOnce(new Error('incorrect PIN or password'));
+    $('#signPinInput').value = 'bad';
+    $('#signSubmit').click();
+    await vi.waitFor(() => expect($('#signPinError').textContent).toMatch(/wrong PIN or password/i));
+
+    $('#signSubmit').click();
+    await Promise.resolve();
+    expect($('#signPinError').textContent).toMatch(/wrong PIN or password/i);
+    expect(SignatureService.SignPDF).toHaveBeenCalledTimes(1);
+  });
+
   it('shows other errors inline and readable', async () => {
     await openPanel([cert('a')]);
     SignatureService.SignPDF.mockRejectedValueOnce(new Error('no token present: connect your smart card or token and try again'));
