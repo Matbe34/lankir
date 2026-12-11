@@ -97,7 +97,7 @@ func (ps *Signer) Sign(rand io.Reader, digest []byte, opts crypto.SignerOpts) ([
 // rawECDSAToASN1 turns a CKM_ECDSA signature (r and s, each left-padded to
 // the curve's byte width) into the ASN.1 DER form crypto.Signer returns.
 func rawECDSAToASN1(key *ecdsa.PublicKey, raw []byte) ([]byte, error) {
-	width := (key.Curve.Params().N.BitLen() + 7) / 8
+	width := (key.Params().N.BitLen() + 7) / 8
 	if len(raw) != 2*width {
 		return nil, fmt.Errorf("invalid ECDSA signature length: got %d, want %d", len(raw), 2*width)
 	}
