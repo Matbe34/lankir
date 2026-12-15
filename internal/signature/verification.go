@@ -214,8 +214,18 @@ func (s *SignatureService) verifyPDF(pdfPath string, online bool) (_ []types.Sig
 		ranges, paired = pairRanges(results, response.Signers)
 	}
 	var signatures []types.SignatureInfo
+	// Two signatures never share a byte range (ISO 32000-1 Table 252), so
+	// signers with the same range and certificate are fields holding one
+	// signature: pdfsign reports each field, and an update can add fields
+	// after signing. They are shown once.
+	type signed struct {
+		byteRange [4]int64
+		leaf      string
+	}
+	first := make(map[signed]int)
+	fields := make(map[int]int)
 	for i, signer := range response.Signers {
-		sigInfo, retry := s.convertSignerToInfo(signer, response.Error, online)
+		sigInfo, retry := s.convertSignerToInfo(signer, online)
 		unanswered = unanswered || retry
 		if !paired {
 			sigInfo.CoverageUnknown = true
@@ -230,7 +240,21 @@ func (s *SignatureService) verifyPDF(pdfPath string, online bool) (_ []types.Sig
 			sigInfo.ValidationMessage = "Signature validation failed: its byte range leaves out more of the document than the signature value"
 		}
 		sigInfo.CoversDocument = sigInfo.IsValid && onlyWhitespaceAfter(file, stat.Size(), sigInfo.SignedBytes)
+		key := signed{byteRange: ranges[i]}
+		// When the signed revision can't be read pdfsign checks the current
+		// dictionary as it is, so a range alone could match another's signature.
+		if len(signer.Certificates) > 0 && signer.Certificates[0].Certificate != nil {
+			key.leaf = string(signer.Certificates[0].Certificate.Raw)
+		}
+		if at, seen := first[key]; seen && sigInfo.SignedBytes > 0 {
+			fields[at]++
+			continue
+		}
+		first[key] = len(signatures)
 		signatures = append(signatures, sigInfo)
+	}
+	for at, n := range fields {
+		signatures[at].Warnings = append(signatures[at].Warnings, fmt.Sprintf("%d signature fields hold this signature; it was made once", n+1))
 	}
 
 	return signatures, unanswered, nil
@@ -459,7 +483,7 @@ func (s *SignatureService) ServiceShutdown() error {
 }
 
 // convertSignerToInfo also says whether a revocation service went unanswered (see revocationOf).
-func (s *SignatureService) convertSignerToInfo(signer verify.Signer, responseError string, online bool) (_ types.SignatureInfo, unanswered bool) {
+func (s *SignatureService) convertSignerToInfo(signer verify.Signer, online bool) (_ types.SignatureInfo, unanswered bool) {
 	revoked := isRevoked(signer)
 	info := types.SignatureInfo{
 		SignerName:       signer.Name,
@@ -527,8 +551,9 @@ func (s *SignatureService) convertSignerToInfo(signer verify.Signer, responseErr
 		info.ValidationMessage = "Signature is cryptographically valid"
 	} else {
 		info.ValidationMessage = "Signature validation failed"
-		if responseError != "" {
-			info.ValidationMessage += ": " + responseError
+		// The signer's own reason: the response's is the first of any signer's.
+		if len(signer.ValidationErrors) > 0 {
+			info.ValidationMessage += ": " + signer.ValidationErrors[0].Error()
 		}
 		for _, warning := range signer.Warnings {
 			info.ValidationMessage += "; " + warning.Error()

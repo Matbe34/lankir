@@ -1028,7 +1028,7 @@ func TestAnUnknownOCSPAnswerEmbeddedIsNotARevocation(t *testing.T) {
 	if status, msg, _ := revocationOf(signer, false); status != "unavailable" || msg != "The certificate authority doesn't know this certificate" {
 		t.Errorf("revocationOf = %q, %q; want unavailable, unknown to the CA", status, msg)
 	}
-	if info, _ := NewSignatureService(nil).convertSignerToInfo(signer, "", false); !info.CertificateValid || info.RevocationStatus == "revoked" {
+	if info, _ := NewSignatureService(nil).convertSignerToInfo(signer, false); !info.CertificateValid || info.RevocationStatus == "revoked" {
 		t.Errorf("certificate valid %v, revocation %q; want valid, not revoked", info.CertificateValid, info.RevocationStatus)
 	}
 
@@ -1107,7 +1107,7 @@ func TestAnUnknownOCSPAnswerKeepsARevocationAfterSigning(t *testing.T) {
 			{Certificate: inter.cert},
 		},
 	}
-	info, _ := NewSignatureService(nil).convertSignerToInfo(signer, "", true)
+	info, _ := NewSignatureService(nil).convertSignerToInfo(signer, true)
 	if info.RevocationStatus != "revoked_later" || !info.CertificateValid {
 		t.Errorf("revocation %q, certificate valid %v; want revoked_later, valid", info.RevocationStatus, info.CertificateValid)
 	}
@@ -1115,7 +1115,7 @@ func TestAnUnknownOCSPAnswerKeepsARevocationAfterSigning(t *testing.T) {
 	// Revoked before signing in the CRL: revoked.
 	before := signed.Add(-time.Hour)
 	signer.Certificates[0].RevocationTime = &before
-	if info, _ := NewSignatureService(nil).convertSignerToInfo(signer, "", true); info.RevocationStatus != "revoked" || info.CertificateValid {
+	if info, _ := NewSignatureService(nil).convertSignerToInfo(signer, true); info.RevocationStatus != "revoked" || info.CertificateValid {
 		t.Errorf("revoked before signing: revocation %q, certificate valid %v; want revoked, not valid", info.RevocationStatus, info.CertificateValid)
 	}
 }
@@ -1136,7 +1136,7 @@ func TestRevokedMessageHasNoDateFromAnUnknownOCSPAnswer(t *testing.T) {
 		{Certificate: leaf, OCSPEmbedded: true, OCSPResponse: resp, RevocationTime: &zero, RevokedBeforeSigning: true},
 		{Certificate: inter.cert, CRLEmbedded: true, RevocationTime: &interAt, RevokedBeforeSigning: true},
 	}}
-	info, _ := NewSignatureService(nil).convertSignerToInfo(signer, "", false)
+	info, _ := NewSignatureService(nil).convertSignerToInfo(signer, false)
 	if info.RevocationStatus != "revoked" || info.CertificateValidationMessage != "Certificate has been revoked" {
 		t.Errorf("revocation %q, message %q; want revoked, no date for the signer", info.RevocationStatus, info.CertificateValidationMessage)
 	}

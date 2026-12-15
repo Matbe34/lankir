@@ -5,6 +5,7 @@ go 1.27.0
 toolchain go1.27.4
 
 require (
+	github.com/digitorus/pdf v0.3.1-0.20261215150728-fcb3b6214e1e
 	github.com/digitorus/pdfsign v1.0.2-0.20261215160322-78fc1e9aa099
 	github.com/digitorus/timestamp v0.0.0-20260914073129-b4b58b92aa51
 	github.com/gen2brain/go-fitz v1.28.2
@@ -25,7 +26,6 @@ require (
 require (
 	github.com/clipperhouse/uax29/v2 v2.7.0 // indirect
 	github.com/coder/websocket v1.8.15 // indirect
-	github.com/digitorus/pdf v0.3.1-0.20261215150728-fcb3b6214e1e // indirect
 	github.com/digitorus/pkcs7 v0.0.0-20261104125046-a476de3098e4 // indirect
 	github.com/ebitengine/purego v0.11.3 // indirect
 	github.com/go-ole/go-ole v1.3.0 // indirect
