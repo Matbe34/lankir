@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/Matbe34/lankir/internal/pdfops"
 )
@@ -526,5 +527,35 @@ func TestDecodePNGDataURL(t *testing.T) {
 		if _, err := DecodePNGDataURL(bad); err == nil {
 			t.Errorf("expected error for %q", bad)
 		}
+	}
+}
+
+// The goroutine that opens a document must not close it once the caller has
+// it, however late it runs after OpenPDFByPath returns.
+func TestOpenKeepsTheDocumentItHandsOver(t *testing.T) {
+	testPDF := filepath.Join(t.TempDir(), "test.pdf")
+	CreateTestPDF(t, testPDF, 2)
+
+	returned := make(chan struct{})
+	finished := make(chan struct{})
+	openHandedOver = func() {
+		<-returned
+		// Let the goroutine run whatever follows the hand-over.
+		go func() { time.Sleep(50 * time.Millisecond); close(finished) }()
+	}
+	defer func() { openHandedOver = func() {} }()
+
+	service := NewRenderer()
+	if _, err := service.OpenPDFByPath(testPDF); err != nil {
+		t.Fatal(err)
+	}
+	close(returned)
+	<-finished
+
+	if _, err := service.GetPageDimensions(0); err != nil {
+		t.Fatalf("page size after open: %v", err)
+	}
+	if err := service.ClosePDF(); err != nil {
+		t.Fatal(err)
 	}
 }

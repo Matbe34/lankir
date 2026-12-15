@@ -49,6 +49,10 @@ func NewRenderer() *Renderer {
 	return &Renderer{}
 }
 
+// openHandedOver runs in the opening goroutine after the caller has taken the
+// document; tests use it to delay what the goroutine does next.
+var openHandedOver = func() {}
+
 // OpenPDFByPath opens a PDF file from the given path and returns its metadata.
 func (s *Renderer) OpenPDFByPath(filePath string) (*PDFMetadata, error) {
 	fileInfo, err := os.Stat(filePath)
@@ -76,22 +80,19 @@ func (s *Renderer) OpenPDFByPath(filePath string) (*PDFMetadata, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), PDFOpenTimeout)
 	defer cancel()
 
-	resultChan := make(chan openResult, 1)
+	// Unbuffered: the document belongs to the caller only if it takes it
+	// before giving up; otherwise this goroutine closes it.
+	resultChan := make(chan openResult)
+	handedOver := openHandedOver
 	go func() {
 		doc, err := fitz.New(filePath)
-		defer func() {
-			select {
-			case <-ctx.Done():
-				if doc != nil && err == nil {
-					doc.Close()
-				}
-			default:
-			}
-		}()
-
 		select {
 		case resultChan <- openResult{doc: doc, err: err}:
+			handedOver()
 		case <-ctx.Done():
+			if err == nil {
+				doc.Close()
+			}
 		}
 	}()
 
