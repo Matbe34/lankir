@@ -55,20 +55,23 @@ export async function openPDFFile() {
     }
 }
 
-/** Opens path in a tab, or switches to the tab that already shows it. Throws on failure. */
-export async function openFilePath(path) {
+/**
+ * Opens path in a tab, or switches to the tab that already shows it. Throws on failure.
+ * options.recent false keeps the file out of recent files.
+ */
+export async function openFilePath(path, options) {
     const existing = findTabByPath(path);
     if (existing) {
         await switchToTab(existing.id);
         return existing.id;
     }
-    return openRegisteredDocument(await PDFService.OpenPDFByPath(path));
+    return openRegisteredDocument(await PDFService.OpenPDFByPath(path), options);
 }
 
 /** openFilePath for UI callers: reports errors instead of throwing. */
-export async function openRecentFile(path) {
+export async function openRecentFile(path, options) {
     try {
-        return await openFilePath(path);
+        return await openFilePath(path, options);
     } catch (error) {
         reportOpenError(error, path);
         return null;
@@ -81,7 +84,7 @@ function reportOpenError(error, path) {
     showOpenError(error, { path, onChooseAnother: openPDFFile });
 }
 
-async function openRegisteredDocument(doc) {
+async function openRegisteredDocument(doc, { recent = true } = {}) {
     const previousTabId = state.activeTabId;
     const tab = createPDFData(getNextTabId(), doc.path, doc.id);
     tab.fileSize = doc.size;
@@ -131,7 +134,7 @@ async function openRegisteredDocument(doc) {
 
     if (state.activeTabId === tab.id) refreshActiveTab();
     updateStatus(`Opened ${tab.fileName}`);
-    RecentFilesService.AddRecent(tab.filePath, tab.totalPages).catch((err) => console.error('AddRecent failed:', err));
+    if (recent) RecentFilesService.AddRecent(tab.filePath, tab.totalPages).catch((err) => console.error('AddRecent failed:', err));
     return tab.id;
 }
 

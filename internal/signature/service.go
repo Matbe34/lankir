@@ -25,6 +25,8 @@ type SignatureService struct {
 	verified        map[verifiedKey]verifiedEntry
 	certRevocations map[string]certRevocationEntry // by fingerprint
 	listed          map[string]types.Certificate   // the certificates last listed, by fingerprint
+	signedDir       string                         // see signedVersionsDir
+	signedMu        sync.Mutex                     // held while SignedRevision writes a copy
 }
 
 // NewSignatureService creates a new signature service instance with the given configuration service.

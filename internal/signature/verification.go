@@ -1,13 +1,16 @@
 package signature
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/rsa"
+	"crypto/sha256"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/hex"
 	"fmt"
 	"io"
 	"net/http"
@@ -19,6 +22,7 @@ import (
 	"time"
 
 	"github.com/Matbe34/lankir/internal/signature/types"
+	"github.com/digitorus/pdfsign"
 	"github.com/digitorus/pdfsign/verify"
 	"golang.org/x/crypto/ocsp"
 )
@@ -199,14 +203,259 @@ func (s *SignatureService) verifyPDF(pdfPath string, online bool) (_ []types.Sig
 		return []types.SignatureInfo{}, false, nil
 	}
 
+	stat, err := file.Stat()
+	if err != nil {
+		return nil, false, fmt.Errorf("failed to open PDF: %w", err)
+	}
+	// The legacy verifier doesn't report byte ranges; the fluent one does.
+	var ranges [][4]int64
+	paired := false
+	if results, err := fluentSignatures(file, stat.Size()); err == nil {
+		ranges, paired = pairRanges(results, response.Signers)
+	}
 	var signatures []types.SignatureInfo
-	for _, signer := range response.Signers {
+	for i, signer := range response.Signers {
 		sigInfo, retry := s.convertSignerToInfo(signer, response.Error, online)
-		signatures = append(signatures, sigInfo)
 		unanswered = unanswered || retry
+		if !paired {
+			sigInfo.CoverageUnknown = true
+			signatures = append(signatures, sigInfo)
+			continue
+		}
+		sigInfo.SignedBytes = signedRangeEnd(file, stat.Size(), ranges[i][:])
+		if sigInfo.SignedBytes == 0 && sigInfo.IsValid {
+			// pdfsign checks the hash over whatever ranges it is given, so
+			// bytes left out of them could be changed without breaking it.
+			sigInfo.IsValid = false
+			sigInfo.ValidationMessage = "Signature validation failed: its byte range leaves out more of the document than the signature value"
+		}
+		sigInfo.CoversDocument = sigInfo.IsValid && onlyWhitespaceAfter(file, stat.Size(), sigInfo.SignedBytes)
+		signatures = append(signatures, sigInfo)
 	}
 
 	return signatures, unanswered, nil
+}
+
+// fluentSignatures is swapped in tests to fail the pairing.
+var fluentSignatures = verifyFluent
+
+// verifyFluent runs pdfsign's fluent verifier offline, only for the byte
+// ranges it reports: it records them before any certificate or revocation work.
+func verifyFluent(file io.ReaderAt, size int64) ([]pdfsign.SignatureVerifyResult, error) {
+	doc, err := pdfsign.Open(file, size)
+	if err != nil {
+		return nil, err
+	}
+	result := doc.Verify().SkipRevocationCheck(true)
+	if err := result.Err(); err != nil {
+		return nil, err
+	}
+	return result.Signatures(), nil
+}
+
+// pairRanges gives each legacy signer the byte range of the fluent result in
+// the same position: both run verify.VerifySignatures, which returns
+// signatures in the order the file holds them. ok is false unless every pair
+// has the same signer certificate (or none), name and signing time.
+func pairRanges(results []pdfsign.SignatureVerifyResult, signers []verify.Signer) (_ [][4]int64, ok bool) {
+	if len(results) != len(signers) {
+		return nil, false
+	}
+	ranges := make([][4]int64, len(signers))
+	for i, signer := range signers {
+		r := results[i]
+		var at time.Time
+		if signer.SignatureTime != nil {
+			at = *signer.SignatureTime
+		}
+		// A signature broken before pdfsign reads its certificate has none in either run.
+		var leaf *x509.Certificate
+		if len(signer.Certificates) > 0 {
+			leaf = signer.Certificates[0].Certificate
+		}
+		if (leaf == nil) != (r.Certificate == nil) || leaf != nil && !bytes.Equal(leaf.Raw, r.Certificate.Raw) ||
+			r.SignerName != signer.Name || !r.SigningTime.Equal(at) {
+			return nil, false
+		}
+		ranges[i] = r.ByteRange
+	}
+	return ranges, true
+}
+
+// signedRangeEnd is where a signature's byte range ends, 0 unless the range
+// is the one ISO 32000-1 12.8.1 asks for: from the start of the file to that
+// end, leaving out only the /Contents hex string (its brackets signed or not).
+func signedRangeEnd(file io.ReaderAt, size int64, br []int64) int64 {
+	if len(br) != 4 || br[0] != 0 || br[1] <= 0 || br[2] <= br[1] || br[3] < 0 || br[2]+br[3] > size {
+		return 0
+	}
+	hole := bufio.NewReader(io.NewSectionReader(file, br[1], br[2]-br[1]))
+	first, err := hole.ReadByte()
+	if err != nil {
+		return 0
+	}
+	digits := 0
+	if first == '<' {
+		// The hole is "<hex>".
+	} else if isHex(first) {
+		// The hole is the hex digits; the brackets around them are signed.
+		var around [1]byte
+		if _, err := file.ReadAt(around[:], br[1]-1); err != nil || around[0] != '<' {
+			return 0
+		}
+		if _, err := file.ReadAt(around[:], br[2]); err != nil || around[0] != '>' {
+			return 0
+		}
+		digits = 1
+	} else {
+		return 0
+	}
+	for {
+		c, err := hole.ReadByte()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return 0
+		}
+		if c == '>' && first == '<' {
+			// It must be the hole's last byte.
+			if _, err := hole.ReadByte(); err != io.EOF || digits == 0 {
+				return 0
+			}
+			return br[2] + br[3]
+		}
+		if bytes.IndexByte(pdfWhitespace, c) >= 0 {
+			continue // ISO 32000-1 7.3.4.3 lets a hex string hold whitespace.
+		}
+		if !isHex(c) {
+			return 0
+		}
+		digits++
+	}
+	if first == '<' || digits == 0 {
+		return 0
+	}
+	return br[2] + br[3]
+}
+
+func isHex(c byte) bool {
+	return '0' <= c && c <= '9' || 'a' <= c && c <= 'f' || 'A' <= c && c <= 'F'
+}
+
+// pdfWhitespace is ISO 32000-1 7.2.2's white-space characters.
+var pdfWhitespace = []byte("\x00\t\n\f\r ")
+
+// maxTrailingWhitespace bounds what is read after a signed revision to see
+// that only whitespace follows it.
+const maxTrailingWhitespace = 1024
+
+// onlyWhitespaceAfter says that nothing but PDF whitespace follows end in
+// the file, end 0 being no signed range at all.
+func onlyWhitespaceAfter(file io.ReaderAt, size, end int64) bool {
+	rest := size - end
+	if end <= 0 || rest < 0 || rest > maxTrailingWhitespace {
+		return false
+	}
+	tail := make([]byte, rest)
+	if _, err := file.ReadAt(tail, end); err != nil && err != io.EOF {
+		return false
+	}
+	return len(bytes.Trim(tail, string(pdfWhitespace))) == 0
+}
+
+// SignedRevision writes the document as a signature in pdfPath signed it, its
+// first signedBytes bytes, to a read-only file kept until ServiceShutdown,
+// and returns its path; the same version of the same file reuses it.
+// signedBytes must be where one of the file's valid signatures ends, and the
+// file written must verify as that signature's whole document.
+func (s *SignatureService) SignedRevision(pdfPath string, signedBytes int64) (string, error) {
+	endsHere := func(sig types.SignatureInfo) bool {
+		return sig.IsValid && sig.SignedBytes == signedBytes && signedBytes > 0
+	}
+	signatures, err := s.VerifySignaturesOffline(pdfPath)
+	if err != nil {
+		return "", err
+	}
+	if !slices.ContainsFunc(signatures, endsHere) {
+		return "", fmt.Errorf("no valid signature in the document ends at byte %d", signedBytes)
+	}
+	in, err := os.Open(pdfPath)
+	if err != nil {
+		return "", fmt.Errorf("failed to open PDF: %w", err)
+	}
+	defer in.Close()
+	stat, err := in.Stat()
+	if err != nil {
+		return "", fmt.Errorf("failed to open PDF: %w", err)
+	}
+	signedDir, err := s.signedVersionsDir()
+	if err != nil {
+		return "", err
+	}
+	// A copy appears under its name before it is written and checked.
+	s.signedMu.Lock()
+	defer s.signedMu.Unlock()
+	// One copy per signed version of the file as it is on disk.
+	abs, _ := filepath.Abs(pdfPath)
+	key := sha256.Sum256(fmt.Appendf(nil, "%s\x00%d\x00%d\x00%d", abs, stat.Size(), stat.ModTime().UnixNano(), signedBytes))
+	dir := filepath.Join(signedDir, hex.EncodeToString(key[:8]))
+	stem := strings.TrimSuffix(filepath.Base(pdfPath), filepath.Ext(pdfPath))
+	path := filepath.Join(dir, stem+" (as signed).pdf")
+	if _, err := os.Stat(path); err == nil {
+		return path, nil
+	}
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		return "", err
+	}
+	out, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o444)
+	if err != nil {
+		os.RemoveAll(dir)
+		return "", err
+	}
+	_, err = io.Copy(out, io.NewSectionReader(in, 0, signedBytes))
+	if cerr := out.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil {
+		// The file may have changed since it was verified.
+		var written []types.SignatureInfo
+		if written, err = s.VerifySignaturesOffline(path); err == nil &&
+			!slices.ContainsFunc(written, func(sig types.SignatureInfo) bool { return endsHere(sig) && sig.CoversDocument }) {
+			err = fmt.Errorf("it doesn't verify as the signed document")
+		}
+	}
+	if err != nil {
+		os.RemoveAll(dir)
+		return "", fmt.Errorf("failed to write the signed version: %w", err)
+	}
+	return path, nil
+}
+
+// signedVersionsDir holds this process's signed versions until ServiceShutdown.
+func (s *SignatureService) signedVersionsDir() (string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.signedDir == "" {
+		dir, err := os.MkdirTemp("", "lankir-signed-")
+		if err != nil {
+			return "", err
+		}
+		s.signedDir = dir
+	}
+	return s.signedDir, nil
+}
+
+// ServiceShutdown removes the signed versions written while the app ran.
+func (s *SignatureService) ServiceShutdown() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.signedDir == "" {
+		return nil
+	}
+	err := os.RemoveAll(s.signedDir)
+	s.signedDir = ""
+	return err
 }
 
 // convertSignerToInfo also says whether a revocation service went unanswered (see revocationOf).

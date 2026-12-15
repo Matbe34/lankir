@@ -289,6 +289,8 @@ const contractSignature = () => ({
   timestampStatus: 'none',
   revocationStatus: 'good',
   revocationCheck: 'OCSP checked online with the certificate authority',
+  signedBytes: 25351,
+  coversDocument: true,
   ...contractRevocation,
   chain: FNMT_CHAIN.map((c) => ({ ...c })),
   warnings: [],
@@ -327,15 +329,42 @@ export function addDamagedSignature() {
   withDamagedSignature = true;
 }
 
-const contractSignatures = () => (withDamagedSignature ? [contractSignature(), damagedSignature()] : [contractSignature()]);
+let changedAfterSigning = false;
+/** The contract was edited and signed again after its first signature, from now on. */
+export function changeAfterSigning() {
+  changedAfterSigning = true;
+}
+
+// The revision the first signature signed, as SignedRevision writes it.
+const AS_SIGNED = / \(as signed\)\.pdf$/;
+const FIRST_REVISION = 21480;
+
+/** The contract's second signer, over the edited document. */
+const laterSignature = () => ({
+  ...contractSignature(),
+  signerName: 'MARTI SOLER ANNA - 39874512P',
+  signerDN: 'CN=MARTI SOLER ANNA - 39874512P,SERIALNUMBER=IDCES-39874512P,OU=CIUDADANOS,O=FNMT-RCM,C=ES',
+  signingTime: '2026-11-12T16:05:00Z',
+  reason: 'Counter-signed',
+  location: 'Girona',
+  certificateSerial: '2A:0C:71:9E:33:B5:08:D1:4F:62:AA:17:C0:5E:93:2B',
+  chain: [{ subject: 'MARTI SOLER ANNA - 39874512P', issuer: 'AC FNMT Usuarios' }, ...FNMT_CHAIN.slice(1).map((c) => ({ ...c }))],
+});
+
+function contractSignatures(path) {
+  if (changedAfterSigning && AS_SIGNED.test(path)) return [{ ...contractSignature(), signedBytes: FIRST_REVISION }];
+  if (changedAfterSigning) return [{ ...contractSignature(), signedBytes: FIRST_REVISION, coversDocument: false }, laterSignature()];
+  return withDamagedSignature ? [contractSignature(), damagedSignature()] : [contractSignature()];
+}
 
 export const SignatureService = lenient({
   ListCertificates: async () => certificates.map((c) => ({ ...c })),
   ListSignatureProfiles: async () => profiles.map((p) => ({ ...p })),
   GetDefaultCertificateSources: async () => ({ system: ['/etc/ssl/certs'], user: ['/home/ferran/.pki/certs'] }),
   GetDefaultTokenLibraries: async () => ['/usr/lib/x86_64-linux-gnu/opensc-pkcs11.so'],
-  VerifySignatures: async (path) => (fixtureFor(path) === 'contract' ? contractSignatures() : []),
-  VerifySignaturesOffline: async (path) => (fixtureFor(path) === 'contract' ? contractSignatures() : []),
+  VerifySignatures: async (path) => (fixtureFor(path) === 'contract' ? contractSignatures(path) : []),
+  VerifySignaturesOffline: async (path) => (fixtureFor(path) === 'contract' ? contractSignatures(path) : []),
+  SignedRevision: async (path) => `/tmp/lankir-signed-1/${basename(path).replace(/\.pdf$/i, '')} (as signed).pdf`,
 });
 
 export const ConfigService = lenient({

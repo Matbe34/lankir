@@ -173,6 +173,14 @@ describe('opening', () => {
     expect(RecentFilesService.AddRecent).toHaveBeenCalledWith('/files/doc1.pdf', 3);
   });
 
+  it('keeps a file opened with recent: false out of recent files', async () => {
+    PDFService.OpenPDFByPath.mockResolvedValueOnce(docInfo(1));
+    const id = await documents.openRecentFile('/files/doc1.pdf', { recent: false });
+
+    expect(state.openPDFs.get(id).totalPages).toBe(3);
+    expect(RecentFilesService.AddRecent).not.toHaveBeenCalled();
+  });
+
   it('switches to the existing tab instead of opening a file twice', async () => {
     const id = await openTab(1);
     await openTab(2);

@@ -181,6 +181,20 @@ export function SignPDF(req) {
 }
 
 /**
+ * SignedRevision writes the document as a signature in pdfPath signed it, its
+ * first signedBytes bytes, to a read-only file kept until ServiceShutdown,
+ * and returns its path; the same version of the same file reuses it.
+ * signedBytes must be where one of the file's valid signatures ends, and the
+ * file written must verify as that signature's whole document.
+ * @param {string} pdfPath
+ * @param {number} signedBytes
+ * @returns {$CancellablePromise<string>}
+ */
+export function SignedRevision(pdfPath, signedBytes) {
+    return $Call.ByID(3650368399, pdfPath, signedBytes);
+}
+
+/**
  * VerifySignatures validates all digital signatures in a PDF and returns their
  * status, the same one for a file unchanged on disk for verifiedTTL.
  * @param {string} pdfPath

@@ -43,6 +43,7 @@ vi.mock('../src/js/backend.js', () => ({
     SignPDF: vi.fn(),
     VerifySignatures: vi.fn(),
     VerifySignaturesOffline: vi.fn(),
+    SignedRevision: vi.fn(),
     CheckCertificateRevocation: vi.fn(),
     ListSignatureProfiles: vi.fn(),
     SaveSignatureProfile: vi.fn(),

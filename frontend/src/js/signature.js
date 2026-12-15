@@ -565,26 +565,56 @@ export async function openSignedPDF(filePath) {
 
 const revocationTurnedOff = (sig) => sig.revocationStatus === 'not_checked' && /turned off in settings/i.test(sig.revocationCheck || '');
 
-function explain(sig) {
+// Bytes were added after the revision this signature signed. The bindings
+// fill a missing field with false; only data that skips them leaves it out.
+const changedSince = (sig) => sig.coversDocument === false && !sig.coverageUnknown;
+
+/** What the certificate's checks found, for a signature the document was changed after; nothing when all is well. */
+function certificateSentence(sig) {
+    if (!sig.certificateValid) return 'The signer\'s certificate is not trusted by this system, so the signer\'s identity is not confirmed.';
+    if (sig.revocationStatus === 'revoked_later') return 'A trusted timestamp shows it was signed before the signer\'s certificate was revoked.';
+    if (sig.revocationStatus === 'good') return '';
+    if (revocationTurnedOff(sig)) return 'The signer\'s certificate is trusted, but whether it was revoked wasn\'t checked: online checks are off in Settings.';
+    return 'The signer\'s certificate is trusted, but Lankir couldn\'t confirm it is not revoked.';
+}
+
+function explain(sig, signatures) {
+    // Next to a signature the document changed after, say which one covers it now.
+    const unchanged = signatures.some((other) => other.isValid && changedSince(other))
+        ? 'This signature covers the document as it is now'
+        : 'The document is unchanged since it was signed';
     if (!sig.isValid) {
         return 'The document was changed after this signature was made, or the signature is damaged.';
     }
+    if (sig.coverageUnknown) {
+        const certificate = sig.revocationStatus === 'revoked'
+            ? 'The signer\'s certificate was revoked, so the signature can\'t be trusted.'
+            : certificateSentence(sig);
+        return ['The signed content is intact, but Lankir couldn\'t check whether the document changed after it was signed.', certificate].filter(Boolean).join(' ');
+    }
     if (sig.revocationStatus === 'revoked') {
-        return 'The document is unchanged since it was signed, but the signer\'s certificate was revoked, so the signature can\'t be trusted.';
+        return changedSince(sig)
+            ? 'The document was changed after it was signed, and the signer\'s certificate was revoked, so the signature can\'t be trusted.'
+            : `${unchanged}, but the signer's certificate was revoked, so the signature can't be trusted.`;
+    }
+    if (changedSince(sig)) {
+        const covered = signatures.some((other) => other.isValid && other.coversDocument && other.signedBytes > sig.signedBytes);
+        return ['The version this signature covers is intact, but the document has changed since.',
+            covered ? 'A later signature covers the current version.' : '', certificateSentence(sig)].filter(Boolean).join(' ');
     }
     if (sig.certificateValid && sig.revocationStatus === 'revoked_later') {
-        return 'The document is unchanged since it was signed, and a trusted timestamp shows it was signed before the signer\'s certificate was revoked.';
+        return `${unchanged}, and a trusted timestamp shows it was signed before the signer's certificate was revoked.`;
     }
     if (sig.certificateValid && sig.revocationStatus === 'good') {
-        return 'The document is unchanged since it was signed, and the signer\'s certificate is trusted.';
+        return `${unchanged}, and the signer's certificate is trusted.`;
     }
     if (sig.certificateValid && revocationTurnedOff(sig)) {
-        return 'The document is unchanged since it was signed and the signer\'s certificate is trusted, but whether it was revoked wasn\'t checked: online checks are off in Settings.';
+        return `${unchanged} and the signer's certificate is trusted, but whether it was revoked wasn't checked: online checks are off in Settings.`;
     }
     if (sig.certificateValid) {
-        return 'The document is unchanged since it was signed and the signer\'s certificate is trusted, but Lankir couldn\'t confirm the certificate is not revoked.';
+        return `${unchanged} and the signer's certificate is trusted, but Lankir couldn't confirm the certificate is not revoked.`;
     }
-    return 'The document is unchanged since it was signed, but the signer\'s certificate is not trusted by this system, so the signer\'s identity is not confirmed.';
+    return `${unchanged}, but the signer's certificate is not trusted by this system, so the signer's identity is not confirmed.`;
 }
 
 /** "9 Nov 2026, 12:32" in the user's locale; the raw text if it isn't a date. */
@@ -596,6 +626,8 @@ function formatSigningTime(iso) {
 function signatureStatus(sig) {
     if (!sig.isValid) return { tone: 'invalid', icon: 'shield-x', text: 'Invalid signature' };
     if (sig.revocationStatus === 'revoked') return { tone: 'invalid', icon: 'shield-x', text: 'Certificate revoked' };
+    if (sig.coverageUnknown) return { tone: 'untrusted', icon: 'triangle-alert', text: 'Valid, couldn\'t check for later changes' };
+    if (changedSince(sig)) return { tone: 'untrusted', icon: 'triangle-alert', text: 'Valid, document changed since' };
     if (sig.certificateValid && sig.revocationStatus === 'revoked_later') return { tone: 'untrusted', icon: 'triangle-alert', text: 'Valid, certificate revoked after signing' };
     if (sig.certificateValid && sig.revocationStatus === 'good') return { tone: 'valid', icon: 'shield-check', text: 'Valid, certificate trusted' };
     if (sig.certificateValid && revocationTurnedOff(sig)) return { tone: 'untrusted', icon: 'triangle-alert', text: 'Valid, revocation not checked' };
@@ -686,12 +718,25 @@ function revocationCheck(sig) {
     }
 }
 
-function renderChecks(sig) {
+/** "Bob" or "Bob and Carol": the signers whose signatures cover more of the file than sig's. */
+function laterSigners(sig, signatures) {
+    const names = signatures.filter((other) => other.isValid && other.signedBytes > sig.signedBytes).map((other) => other.signerName || 'Unknown signer');
+    return names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names.at(-1)}` : names[0] || '';
+}
+
+function coverageCheck(sig, signatures) {
+    if (sig.coverageUnknown) return ['warning', 'Couldn\'t check for later changes', []];
+    if (!changedSince(sig)) return ['success', 'Covers the whole document', []];
+    const later = laterSigners(sig, signatures);
+    return ['warning', 'Document changed after this signature', [later && `Signed again later by ${later}`]];
+}
+
+function renderChecks(sig, signatures) {
     const revoked = sig.revocationStatus === 'revoked';
     const checks = [
-        sig.isValid
-            ? ['success', 'Document unchanged since signing', []]
-            : ['danger', 'Document changed or signature damaged', [sig.validationMessage]],
+        ...(sig.isValid
+            ? [['success', 'Signed content intact', []], coverageCheck(sig, signatures)]
+            : [['danger', 'Document changed or signature damaged', [sig.validationMessage]]]),
         sig.issuerTrusted || sig.certificateValid
             ? ['success', 'Issued by a trusted authority', []]
             // A revoked certificate's message is about the revocation, shown below.
@@ -711,7 +756,7 @@ function moreGroup(id, title, body) {
 }
 
 /** Everything else about a signature, behind See more. */
-function renderMore(sig, id) {
+function renderMore(sig, id, signatures) {
     const signature = [
         fact('Time source', TIME_SOURCES[sig.signingTimeSource] || 'Not recorded'),
         fact('Timestamp', escapeHtml(timestampText(sig))),
@@ -732,7 +777,7 @@ function renderMore(sig, id) {
         + moreGroup(`${id}-signature`, 'Signature', `<dl class="facts">${signature}</dl>`)
         + moreGroup(`${id}-certificate`, 'Signer certificate', certificate && `<dl class="facts">${certificate}</dl>`)
         + moreGroup(`${id}-chain`, 'Certificate chain', renderChain(sig))
-        + moreGroup(`${id}-checks`, 'Checks', renderChecks(sig))
+        + moreGroup(`${id}-checks`, 'Checks', renderChecks(sig, signatures))
         + '</div>';
 }
 
@@ -757,10 +802,13 @@ export function renderSignatureList(signatures) {
             <div class="signature-item ${status.tone}">
                 <div class="signature-signer">${escapeHtml(sig.signerName || 'Unknown signer')}</div>
                 <div class="signature-status ${status.tone}">${iconSvg(status.icon, 'icon-sm')}<span>${status.text}</span></div>
-                <p class="signature-explain">${explain(sig)}</p>
+                <p class="signature-explain">${explain(sig, signatures)}</p>
+                ${sig.isValid && changedSince(sig) && sig.signedBytes > 0
+                    ? `<button type="button" class="btn signature-view-signed" data-signed-bytes="${sig.signedBytes}">${iconSvg('file-text', 'icon-sm')}<span>View signed version</span></button>`
+                    : ''}
                 ${facts ? `<dl class="facts">${facts}</dl>` : ''}
                 <button type="button" class="disclosure-btn signature-more-btn" data-signature="${i}" aria-expanded="false" aria-controls="${id}"><span>See more</span>${iconSvg('chevron-down', 'icon-sm')}</button>
-                ${renderMore(sig, id)}
+                ${renderMore(sig, id, signatures)}
             </div>`;
     }).join('');
 }
@@ -778,8 +826,28 @@ function onSignatureInfoClick(event) {
         else openSignatures.delete(more.dataset.signature);
         return;
     }
+    const view = event.target.closest('.signature-view-signed');
+    if (view) {
+        viewSignedVersion(event.currentTarget.dataset.path, Number(view.dataset.signedBytes));
+        return;
+    }
     const copy = event.target.closest('[data-copy]');
     if (copy) copyText(copy.dataset.copy, copy.closest('.fact')?.querySelector('code'));
+}
+
+// The paths of the signed versions opened from a signature card.
+const signedVersions = new Set();
+
+/** Opens the document as the signature ending at signedBytes signed it, kept out of recent files. */
+async function viewSignedVersion(pdfPath, signedBytes) {
+    try {
+        const path = await SignatureService.SignedRevision(pdfPath, signedBytes);
+        signedVersions.add(path);
+        await openRecentFile(path, { recent: false });
+    } catch (error) {
+        console.error('Error opening the signed version:', error);
+        updateStatus(`Couldn't open the signed version: ${sanitizeError(error)}`);
+    }
 }
 
 function showSignatures(container, signatures, pdfPath) {
@@ -787,7 +855,10 @@ function showSignatures(container, signatures, pdfPath) {
     // Page operations name these signers before breaking their signatures.
     if (tab) tab.signatures = signatures;
     openSignatures = tab ? (tab.openSignatures ??= new Set()) : new Set();
-    container.innerHTML = renderSignatureList(signatures);
+    const note = !signedVersions.has(pdfPath) ? ''
+        : `<p class="signature-version-note">${iconSvg('info', 'icon-sm')}<span>You're viewing the version this signature covers. Changes made after it aren't shown.</span></p>`;
+    container.innerHTML = note + renderSignatureList(signatures);
+    container.dataset.path = pdfPath;
     container.querySelectorAll('.signature-more-btn').forEach((button) => {
         if (openSignatures.has(button.dataset.signature)) setMoreOpen(button, true);
     });

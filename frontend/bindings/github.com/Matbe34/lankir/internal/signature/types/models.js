@@ -393,6 +393,34 @@ export class SignatureInfo {
              */
             this["chain"] = [];
         }
+        if (!("signedBytes" in $$source)) {
+            /**
+             * SignedBytes is where the signature's byte range ends: the length of the
+             * revision it signed, 0 when its range can't be read.
+             * @member
+             * @type {number}
+             */
+            this["signedBytes"] = 0;
+        }
+        if (!("coversDocument" in $$source)) {
+            /**
+             * CoversDocument: nothing but whitespace follows the signed revision, so
+             * the document is the one signed. IsValid alone says only that the
+             * signed revision is intact.
+             * @member
+             * @type {boolean}
+             */
+            this["coversDocument"] = false;
+        }
+        if (!("coverageUnknown" in $$source)) {
+            /**
+             * CoverageUnknown: Lankir couldn't learn the signature's byte range, so
+             * SignedBytes and CoversDocument say nothing about later changes.
+             * @member
+             * @type {boolean}
+             */
+            this["coverageUnknown"] = false;
+        }
         if (!("warnings" in $$source)) {
             /**
              * @member
@@ -411,13 +439,13 @@ export class SignatureInfo {
      */
     static createFrom($$source = {}) {
         const $$createField24_0 = $$createType2;
-        const $$createField25_0 = $$createType0;
+        const $$createField28_0 = $$createType0;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("chain" in $$parsedSource) {
             $$parsedSource["chain"] = $$createField24_0($$parsedSource["chain"]);
         }
         if ("warnings" in $$parsedSource) {
-            $$parsedSource["warnings"] = $$createField25_0($$parsedSource["warnings"]);
+            $$parsedSource["warnings"] = $$createField28_0($$parsedSource["warnings"]);
         }
         return new SignatureInfo(/** @type {Partial<SignatureInfo>} */($$parsedSource));
     }

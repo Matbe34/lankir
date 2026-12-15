@@ -104,5 +104,15 @@ type SignatureInfo struct {
 	RevocationStatus string             `json:"revocationStatus"`
 	RevocationCheck  string             `json:"revocationCheck"`
 	Chain            []ChainCertificate `json:"chain"` // signer first
-	Warnings         []string           `json:"warnings"`
+	// SignedBytes is where the signature's byte range ends: the length of the
+	// revision it signed, 0 when its range can't be read.
+	SignedBytes int64 `json:"signedBytes"`
+	// CoversDocument: nothing but whitespace follows the signed revision, so
+	// the document is the one signed. IsValid alone says only that the
+	// signed revision is intact.
+	CoversDocument bool `json:"coversDocument"`
+	// CoverageUnknown: Lankir couldn't learn the signature's byte range, so
+	// SignedBytes and CoversDocument say nothing about later changes.
+	CoverageUnknown bool     `json:"coverageUnknown"`
+	Warnings        []string `json:"warnings"`
 }

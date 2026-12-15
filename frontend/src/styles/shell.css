@@ -778,6 +778,24 @@
     margin-top: var(--sp-2);
   }
 
+  .signature-item > .signature-view-signed {
+    margin-top: var(--sp-3);
+  }
+
+  /* A signed version opened from a card: whose version it is, above its signatures. */
+  .signature-version-note {
+    display: flex;
+    gap: var(--sp-2);
+    margin-bottom: var(--sp-3);
+    color: var(--text-muted);
+    line-height: var(--lh-body);
+  }
+
+  .signature-version-note > .icon {
+    flex: none;
+    margin-top: 3px;
+  }
+
   /* See more: the signature, its certificate, its chain and the checks, each
      under a small title; facts side by side as soon as two fit. */
   .signature-more-group {

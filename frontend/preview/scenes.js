@@ -10,7 +10,7 @@ import { openFindBar } from '../src/js/findBar.js';
 import { state, getActivePDF } from '../src/js/state.js';
 import { splitDocument, protectDocument, editProperties, insertFromFiles } from '../src/js/documentTools.js';
 import { printTab } from '../src/js/print.js';
-import { queueOpen, DNIE_FINGERPRINT, SignatureService, addDamagedSignature, setContractRevocation } from './backend.mock.js';
+import { queueOpen, DNIE_FINGERPRINT, SignatureService, addDamagedSignature, setContractRevocation, changeAfterSigning } from './backend.mock.js';
 
 const DOCS = '/home/ferran/Documents';
 const CONTRACT = `${DOCS}/Master Services Agreement.pdf`;
@@ -405,6 +405,34 @@ export const SCENES = {
   async 'signature-checks-offline'() {
     setContractRevocation('unavailable', 'Couldn\'t reach the certificate authority\'s revocation service');
     await SCENES['signature-checks']();
+  },
+
+  // Signed, edited, then signed again: the first signature no longer covers the document.
+  async 'signature-changed'() {
+    changeAfterSigning();
+    await SCENES.properties();
+    await defaultPanelWidth();
+  },
+
+  // The first signature's checks behind See more.
+  async 'signature-changed-checks'() {
+    await SCENES['signature-changed']();
+    $('#signatureInfo .signature-more-btn').click();
+    $('#signatureMore0-checks').closest('.signature-more-group').scrollIntoView({ block: 'center' });
+  },
+
+  // The version the first signature signed, opened from its card, with Info showing.
+  async 'signature-as-signed'() {
+    await SCENES['signature-changed']();
+    const view = $('#signatureInfo .signature-view-signed');
+    // A build without the button opens the same file directly, for the baseline.
+    if (view) view.click();
+    else await openDocument(`${DOCS}/Master Services Agreement (as signed).pdf`);
+    await waitFor(() => / \(as signed\)\.pdf$/.test(getActivePDF()?.filePath ?? '') && getActivePDF().pdfDocument, 'the signed version');
+    await goToPage(1);
+    if (!getActivePDF().panelOpen) $('#sidePanelBtn').click();
+    $('.tab-btn[data-tab="signatures"]').click();
+    await waitFor(() => getActivePDF().signatures?.length === 1 && document.querySelectorAll('#signatureInfo .signature-item').length === 1, 'its signature');
   },
 
   // Not scored: the "N more" list of open documents.

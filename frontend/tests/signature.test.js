@@ -968,12 +968,13 @@ describe('signature details', () => {
     const item = await show();
     const checks = [...group(item, 'Checks').querySelectorAll('li')];
     const text = checks.map((c) => c.textContent);
-    expect(checks.map((c) => c.dataset.tone)).toEqual(['success', 'warning', 'warning', 'warning']);
+    expect(checks.map((c) => c.dataset.tone)).toEqual(['success', 'success', 'warning', 'warning', 'warning']);
     checks.forEach((c) => expect(c.querySelector('svg')).not.toBeNull());
-    expect(text[0]).toMatch(/unchanged/i);
-    expect(text[1]).toContain('not in system trust store');
-    expect(text[2]).toMatch(/revocation not checked/i);
-    expect(text[3]).toContain('Timestamp certificate chain validation failed');
+    expect(text[0]).toMatch(/signed content intact/i);
+    expect(text[1]).toMatch(/covers the whole document/i);
+    expect(text[2]).toContain('not in system trust store');
+    expect(text[3]).toMatch(/revocation not checked/i);
+    expect(text[4]).toContain('Timestamp certificate chain validation failed');
   });
 
   it('marks a damaged signature and a revoked certificate as danger', async () => {
@@ -999,7 +1000,7 @@ describe('signature details', () => {
   it('says how revocation was checked online, or why it was not', async () => {
     const revocationRow = async (revocationStatus, revocationCheck) => {
       const item = await show([{ ...DNIE, revocationStatus, revocationCheck, warnings: [] }]);
-      const row = [...group(item, 'Checks').querySelectorAll('li')][2];
+      const row = [...group(item, 'Checks').querySelectorAll('li')][3];
       return {
         tone: row.dataset.tone,
         icon: row.querySelector('svg') !== null,
@@ -1078,7 +1079,7 @@ describe('signature details', () => {
     expect(status.classList.contains('untrusted')).toBe(true);
     expect(status.textContent).toBe('Valid, certificate revoked after signing');
     expect(item.querySelector('.signature-explain').textContent).toMatch(/signed before .* revoked/);
-    const row = [...group(item, 'Checks').querySelectorAll('li')][2];
+    const row = [...group(item, 'Checks').querySelectorAll('li')][3];
     expect(row.dataset.tone).toBe('warning');
     expect(row.querySelector('.signature-check-title').textContent).toBe('Certificate revoked after signing');
     expect(row.textContent).toContain('Revoked on 30 Oct 2026, after the trusted signing time');
@@ -1089,7 +1090,7 @@ describe('signature details', () => {
     const item = await show([{ ...DNIE, issuerTrusted: false, certificateValid: false, revocationStatus: 'revoked_later', revocationCheck: 'Revoked on 30 Oct 2026, after the trusted signing time', warnings: [] }]);
     expect(item.querySelector('.signature-status').textContent).toBe('Valid, certificate not trusted');
     expect(item.querySelector('.signature-explain').textContent).not.toMatch(/timestamp/);
-    const row = [...group(item, 'Checks').querySelectorAll('li')][2];
+    const row = [...group(item, 'Checks').querySelectorAll('li')][3];
     expect(row.querySelector('.signature-check-title').textContent).toBe('Revocation not checked');
     expect(row.textContent).not.toMatch(/signing time/);
   });
@@ -1117,9 +1118,9 @@ describe('signature details', () => {
     expect(nodes[2].classList.contains('success')).toBe(true);
     expect(nodes[2].textContent).toMatch(/Root, trusted/);
     const checks = [...group(item, 'Checks').querySelectorAll('li')];
-    expect(checks[1].dataset.tone).toBe('success');
+    expect(checks[2].dataset.tone).toBe('success');
     // The trust row is about who issued it, so it doesn't contradict the revoked row below.
-    expect(checks[1].textContent).toBe('Issued by a trusted authority');
+    expect(checks[2].textContent).toBe('Issued by a trusted authority');
   });
 
   it('names surname and given name in a certificate subject instead of their codes', async () => {
@@ -1175,5 +1176,156 @@ describe('openSignedPDF', () => {
     closeTab.mockResolvedValueOnce(false);
     await openSignedPDF('/docs/a_signed.pdf');
     expect(openRecentFile).not.toHaveBeenCalled();
+  });
+});
+
+describe('a signature the document was changed after', () => {
+  const FIRST = { signerName: 'Alice', isValid: true, certificateValid: true, revocationStatus: 'good', signedBytes: 7454, coversDocument: false };
+  const SECOND = { signerName: 'Bob', isValid: true, certificateValid: true, revocationStatus: 'good', signedBytes: 9876, coversDocument: true };
+  const items = (sigs) => {
+    const div = document.createElement('div');
+    div.innerHTML = renderSignatureList(sigs);
+    return [...div.querySelectorAll('.signature-item')];
+  };
+  const checks = (item) => [...item.querySelectorAll('.signature-check')].map((c) => [c.dataset.tone, c.querySelector('.signature-check-title').textContent, c.textContent]);
+
+  it('says the document changed since, not that it is unchanged', () => {
+    const [first, second] = items([FIRST, SECOND]);
+    expect(first.querySelector('.signature-status').textContent).toBe('Valid, document changed since');
+    expect(first.querySelector('.signature-status').classList).toContain('untrusted');
+    expect(first.querySelector('.signature-explain').textContent).not.toMatch(/unchanged/);
+    expect(first.querySelector('.signature-explain').textContent).toMatch(/the document has changed since/);
+    expect(second.querySelector('.signature-status').textContent).toBe('Valid, certificate trusted');
+    expect(second.querySelector('.signature-explain').textContent).toBe('This signature covers the document as it is now, and the signer\'s certificate is trusted.');
+  });
+
+  it('checks the signed content and the document separately, naming who signed later', () => {
+    const [first, second] = items([FIRST, SECOND]);
+    expect(checks(first).slice(0, 2).map(([tone, title]) => [tone, title])).toEqual([
+      ['success', 'Signed content intact'],
+      ['warning', 'Document changed after this signature']
+    ]);
+    expect(checks(first)[1][2]).toContain('Signed again later by Bob');
+    expect(checks(second).slice(0, 2).map(([tone, title]) => [tone, title])).toEqual([
+      ['success', 'Signed content intact'],
+      ['success', 'Covers the whole document']
+    ]);
+  });
+
+  it('still says what it says about the certificate', () => {
+    const explanation = (sig) => items([sig])[0].querySelector('.signature-explain').textContent;
+    expect(explanation(FIRST)).not.toMatch(/certificate/);
+    expect(explanation({ ...FIRST, certificateValid: false, revocationStatus: 'not_checked' })).toMatch(/identity is not confirmed/);
+    expect(explanation({ ...FIRST, revocationStatus: 'revoked_later' })).toMatch(/signed before .* revoked/);
+    expect(explanation({ ...FIRST, revocationStatus: 'not_checked', revocationCheck: 'Not checked (turned off in settings)' })).toMatch(/online checks are off in Settings/);
+    expect(explanation({ ...FIRST, revocationStatus: 'unavailable' })).toMatch(/couldn't confirm .* not revoked/);
+  });
+
+  it('names only valid later signatures', () => {
+    const [first] = items([FIRST, { ...SECOND, isValid: false, signerName: 'Mallory' }]);
+    expect(checks(first)[1][2]).not.toContain('Mallory');
+  });
+
+  it('marks the Info segment for attention', async () => {
+    document.body.insertAdjacentHTML('beforeend', '<button class="tab-btn" data-tab="signatures">Info</button>');
+    SignatureService.VerifySignatures.mockResolvedValueOnce([FIRST, SECOND]);
+    await loadSignatureInfo('/docs/a.pdf');
+    expect($('.tab-btn[data-tab="signatures"]').dataset.attention).toBe('warning');
+  });
+
+  it('keeps an invalid signature invalid', () => {
+    const [item] = items([{ ...FIRST, isValid: false }]);
+    expect(item.querySelector('.signature-status').textContent).toBe('Invalid signature');
+    expect(item.querySelector('.signature-view-signed')).toBeNull();
+  });
+
+  it('opens the version it signed, without adding it to recent files', async () => {
+    SignatureService.VerifySignatures.mockResolvedValueOnce([FIRST, SECOND]);
+    SignatureService.SignedRevision.mockResolvedValueOnce('/tmp/lankir-signed-1/a (as signed).pdf');
+    await loadSignatureInfo('/docs/a.pdf');
+    const buttons = document.querySelectorAll('#signatureInfo .signature-view-signed');
+    expect(buttons).toHaveLength(1);
+    buttons[0].click();
+    await vi.waitFor(() => expect(openRecentFile).toHaveBeenCalled());
+    expect(SignatureService.SignedRevision).toHaveBeenCalledWith('/docs/a.pdf', 7454);
+    expect(openRecentFile).toHaveBeenCalledWith('/tmp/lankir-signed-1/a (as signed).pdf', { recent: false });
+
+    // Its Info says whose version it is.
+    SignatureService.VerifySignatures.mockResolvedValueOnce([{ ...FIRST, coversDocument: true }]);
+    await loadSignatureInfo('/tmp/lankir-signed-1/a (as signed).pdf');
+    expect($('#signatureInfo .signature-version-note').textContent).toBe('You\'re viewing the version this signature covers. Changes made after it aren\'t shown.');
+    SignatureService.VerifySignatures.mockResolvedValueOnce([FIRST, SECOND]);
+    await loadSignatureInfo('/docs/a.pdf');
+    expect($('#signatureInfo .signature-version-note')).toBeNull();
+  });
+
+  it('says when a later signature covers the document, and puts the action next to the explanation', () => {
+    const [first] = items([FIRST, SECOND]);
+    expect(first.querySelector('.signature-explain').textContent).toMatch(/^The version this signature covers is intact, but the document has changed since. A later signature covers the current version.$/);
+    expect(first.querySelector('.signature-explain').textContent).not.toMatch(/View the signed version/);
+    expect(first.querySelector('.signature-explain').nextElementSibling.classList).toContain('signature-view-signed');
+    const [alone] = items([FIRST]);
+    expect(alone.querySelector('.signature-explain').textContent).not.toMatch(/later signature/);
+  });
+
+  it('says so when the signed version cannot be written', async () => {
+    SignatureService.VerifySignatures.mockResolvedValueOnce([FIRST, SECOND]);
+    SignatureService.SignedRevision.mockRejectedValueOnce(new Error('disk full'));
+    await loadSignatureInfo('/docs/a.pdf');
+    $('#signatureInfo .signature-view-signed').click();
+    await vi.waitFor(() => expect($('#statusText').textContent).toMatch(/signed version/i));
+    expect(openRecentFile).not.toHaveBeenCalled();
+  });
+});
+
+describe('a signature whose coverage is unknown', () => {
+  const UNKNOWN = { signerName: 'Alice', isValid: true, certificateValid: true, revocationStatus: 'good', signedBytes: 0, coversDocument: false, coverageUnknown: true };
+  const card = (sigs) => {
+    const div = document.createElement('div');
+    div.innerHTML = renderSignatureList(sigs);
+    return div.querySelector('.signature-item');
+  };
+
+  it('says neither changed since nor unchanged, and stays valid', () => {
+    const item = card([UNKNOWN]);
+    expect(item.querySelector('.signature-status').textContent).toBe('Valid, couldn\'t check for later changes');
+    const explanation = item.querySelector('.signature-explain').textContent;
+    expect(explanation).toMatch(/couldn't check whether the document changed after it was signed/);
+    expect(explanation).not.toMatch(/unchanged|has changed since/);
+    expect(item.querySelector('.signature-view-signed')).toBeNull();
+    const checks = [...item.querySelectorAll('.signature-check')].map((c) => [c.dataset.tone, c.querySelector('.signature-check-title').textContent]);
+    expect(checks.slice(0, 2)).toEqual([['success', 'Signed content intact'], ['warning', 'Couldn\'t check for later changes']]);
+  });
+
+  it('doesn\'t make another signature claim to cover the document', () => {
+    const div = document.createElement('div');
+    div.innerHTML = renderSignatureList([UNKNOWN, { ...UNKNOWN, signerName: 'Bob' }]);
+    expect(div.textContent).not.toMatch(/covers the document as it is now/);
+  });
+});
+
+describe('unknown coverage with other problems', () => {
+  const UNKNOWN = { signerName: 'Alice', isValid: true, certificateValid: true, revocationStatus: 'good', signedBytes: 0, coversDocument: false, coverageUnknown: true };
+  const card = (sig) => {
+    const div = document.createElement('div');
+    div.innerHTML = renderSignatureList([sig]);
+    const item = div.querySelector('.signature-item');
+    return { status: item.querySelector('.signature-status').textContent, explanation: item.querySelector('.signature-explain').textContent };
+  };
+
+  it('keeps a revoked certificate the headline', () => {
+    const { status, explanation } = card({ ...UNKNOWN, revocationStatus: 'revoked' });
+    expect(status).toBe('Certificate revoked');
+    expect(explanation).toMatch(/couldn't check whether the document changed.*certificate was revoked/);
+  });
+
+  it('still says an untrusted signer is not confirmed', () => {
+    expect(card({ ...UNKNOWN, certificateValid: false, revocationStatus: 'not_checked' }).explanation).toMatch(/identity is not confirmed/);
+  });
+
+  it('keeps an invalid signature invalid', () => {
+    const { status, explanation } = card({ ...UNKNOWN, isValid: false });
+    expect(status).toBe('Invalid signature');
+    expect(explanation).not.toMatch(/couldn't check/);
   });
 });
