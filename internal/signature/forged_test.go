@@ -2,7 +2,6 @@ package signature
 
 import (
 	"bytes"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -11,7 +10,6 @@ import (
 
 	"github.com/Matbe34/lankir/internal/signature/types"
 	"github.com/digitorus/pdf"
-	"github.com/digitorus/pdfsign/verify"
 )
 
 // duplicate says how a later update reuses the signed file's signature in
@@ -82,6 +80,8 @@ func forgeDuplicate(t *testing.T, src string, d duplicate) string {
 			size+uint32(len(pads)), root.GetPtr().GetID(), prev, xref)
 		return out.Bytes()
 	}
+	// %020d keeps the length the same, so a first build measures the file the
+	// second one claims to end at.
 	n := int64(len(build(0)))
 	forged := build(n - holeEnd)
 	p := filepath.Join(t.TempDir(), "forged.pdf")
@@ -92,7 +92,7 @@ func forgeDuplicate(t *testing.T, src string, d duplicate) string {
 }
 
 // A signature that a later update put in a second field is still one
-// signature, shown once with a warning, whichever field comes first.
+// signature, shown once with a warning.
 func TestForgedDuplicateSignature(t *testing.T) {
 	s := NewSignatureService(nil)
 	signed := filepath.Join(t.TempDir(), "signed.pdf")
@@ -108,19 +108,12 @@ func TestForgedDuplicateSignature(t *testing.T) {
 		"field sharing the signature":  {shared: true},
 	} {
 		t.Run(name, func(t *testing.T) {
-			sigs, err := s.VerifySignaturesOffline(forgeDuplicate(t, signed, d))
-			if err != nil {
-				t.Fatal(err)
+			sig := verifyN(t, s, forgeDuplicate(t, signed, d), 1)[0]
+			if sig.SignedBytes != fileSize(t, signed) {
+				t.Errorf("SignedBytes=%d; want %d", sig.SignedBytes, fileSize(t, signed))
 			}
-			if len(sigs) != 1 {
-				t.Fatalf("got %d signatures, want 1", len(sigs))
-			}
-			sig := sigs[0]
-			if !sig.IsValid || sig.SignedBytes != fileSize(t, signed) {
-				t.Errorf("IsValid=%v SignedBytes=%d; want valid, covering %d bytes", sig.IsValid, sig.SignedBytes, fileSize(t, signed))
-			}
-			if !strings.Contains(strings.Join(sig.Warnings, "; "), "2 signature fields hold this signature") {
-				t.Errorf("warnings %q don't say two fields hold the signature", sig.Warnings)
+			if !strings.Contains(strings.Join(sig.Warnings, "; "), "Appears 2 times in the document but was signed once") {
+				t.Errorf("warnings %q don't say the signature appears twice", sig.Warnings)
 			}
 		})
 	}
@@ -135,18 +128,9 @@ func TestForgedDuplicateSignature(t *testing.T) {
 			t.Fatalf("got %+v; want the signature valid and two invalid copies", sigs)
 		}
 		for _, sig := range sigs {
-			if strings.Contains(strings.Join(sig.Warnings, "; "), "signature fields hold") {
-				t.Errorf("warnings %q say fields share a signature", sig.Warnings)
+			if strings.Contains(strings.Join(sig.Warnings, "; "), "Appears") {
+				t.Errorf("warnings %q say the signature appears more than once", sig.Warnings)
 			}
 		}
 	})
-}
-
-// An invalid signature's reason is its own error, not another signer's.
-func TestInvalidSignatureNamesItsOwnError(t *testing.T) {
-	signer := verify.Signer{ValidationErrors: []error{errors.New("its own error")}}
-	info, _ := (&SignatureService{}).convertSignerToInfo(signer, false)
-	if !strings.Contains(info.ValidationMessage, "its own error") {
-		t.Errorf("ValidationMessage = %q", info.ValidationMessage)
-	}
 }

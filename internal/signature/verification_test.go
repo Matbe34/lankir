@@ -11,6 +11,7 @@ import (
 	"errors"
 	"math/big"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -160,6 +161,15 @@ func TestConvertSignerToInfoWithoutExtras(t *testing.T) {
 	}
 	if info.Warnings == nil {
 		t.Error("Warnings is nil, want an empty list so JSON carries []")
+	}
+}
+
+// An invalid signature's reason is its own error, not another signer's.
+func TestInvalidSignatureNamesItsOwnError(t *testing.T) {
+	signer := verify.Signer{ValidationErrors: []error{errors.New("its own error")}}
+	info, _ := (&SignatureService{}).convertSignerToInfo(signer, false)
+	if !strings.Contains(info.ValidationMessage, "its own error") {
+		t.Errorf("ValidationMessage = %q", info.ValidationMessage)
 	}
 }
 

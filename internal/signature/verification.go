@@ -214,16 +214,16 @@ func (s *SignatureService) verifyPDF(pdfPath string, online bool) (_ []types.Sig
 		ranges, paired = pairRanges(results, response.Signers)
 	}
 	var signatures []types.SignatureInfo
-	// Two signatures never share a byte range (ISO 32000-1 Table 252), so
-	// signers with the same range and certificate are fields holding one
-	// signature: pdfsign reports each field, and an update can add fields
-	// after signing. They are shown once.
+	// A byte range leaves out only its own signature's value (ISO 32000-1
+	// 12.8.1), so two signatures never share one: signers with the same range
+	// and certificate are fields holding one signature. pdfsign reports each
+	// field, and an update can add fields after signing. They are shown once.
 	type signed struct {
 		byteRange [4]int64
 		leaf      string
 	}
 	first := make(map[signed]int)
-	fields := make(map[int]int)
+	copies := make(map[int]int)
 	for i, signer := range response.Signers {
 		sigInfo, retry := s.convertSignerToInfo(signer, online)
 		unanswered = unanswered || retry
@@ -247,14 +247,14 @@ func (s *SignatureService) verifyPDF(pdfPath string, online bool) (_ []types.Sig
 			key.leaf = string(signer.Certificates[0].Certificate.Raw)
 		}
 		if at, seen := first[key]; seen && sigInfo.SignedBytes > 0 {
-			fields[at]++
+			copies[at]++
 			continue
 		}
 		first[key] = len(signatures)
 		signatures = append(signatures, sigInfo)
 	}
-	for at, n := range fields {
-		signatures[at].Warnings = append(signatures[at].Warnings, fmt.Sprintf("%d signature fields hold this signature; it was made once", n+1))
+	for at, n := range copies {
+		signatures[at].Warnings = append(signatures[at].Warnings, fmt.Sprintf("Appears %d times in the document but was signed once", n+1))
 	}
 
 	return signatures, unanswered, nil
