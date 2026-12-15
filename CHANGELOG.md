@@ -1,3 +1,28 @@
+# Release v1.1.5
+
+**Release Date:** TBD
+
+---
+
+## Fixed
+
+- After a signed document was edited or signed again, its earlier signatures
+  still said the document was unchanged since it was signed. They now say
+  "Valid, document changed since", name anyone who signed later, and offer
+  "View signed version", which opens the document as that signer signed it.
+  If Lankir can't tell whether the document changed, the signature says
+  "Valid, couldn't check for later changes".
+- A signature that a later change to the file copied into more signature
+  fields showed as several valid signatures, as if the document had been
+  signed more than once. It now shows once, and its checks say it appears more
+  than once in the document but was signed once.
+- An invalid signature could show another signature's reason for failing. It
+  now shows its own.
+- `lankir pdf info`, `pages`, `render` and `thumbnail` could now and then fail
+  because the document was closed while it was still being read.
+
+---
+
 # Release v1.1.4
 
 **Release Date:** 2026-12-11
