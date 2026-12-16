@@ -347,18 +347,6 @@ for lib in "${X11_LIBS[@]}"; do
     fi
 done
 
-# Mesa DRI drivers for software rendering fallback (work without GPU drivers)
-if [ -d "/usr/lib/x86_64-linux-gnu/dri" ]; then
-    mkdir -p "${APPDIR}/usr/lib/dri"
-    cp /usr/lib/x86_64-linux-gnu/dri/swrast_dri.so "${APPDIR}/usr/lib/dri/" 2>/dev/null || true
-    cp /usr/lib/x86_64-linux-gnu/dri/kms_swrast_dri.so "${APPDIR}/usr/lib/dri/" 2>/dev/null || true
-    for dri_lib in "${APPDIR}/usr/lib/dri"/*.so; do
-        if [ -f "$dri_lib" ]; then
-            deploy_args+=(--library "$dri_lib")
-        fi
-    done
-fi
-
 "$LINUXDEPLOY" "${deploy_args[@]}"
 
 # The WebKit processes find their libraries two and three levels up.
@@ -400,6 +388,17 @@ CACHE_META
     echo -e "${GREEN}✓ Cache saved${NC}"
 else
     echo -e "${GREEN}✓ Used cached dependencies${NC}"
+fi
+
+# The host's Mesa loads its drivers' libraries through our LD_LIBRARY_PATH, so a
+# bundled copy older than the host's breaks EGL (issue #6: black window on Wayland).
+mesa_libs=$(find "${APPDIR}" \( -name 'libdrm_*.so*' -o -name '*_dri.so' -o -name 'libLLVM*' \
+    -o -name 'libgallium*' -o -name 'libglapi*' \) -printf '%P\n')
+if [ -n "$mesa_libs" ]; then
+    echo -e "${RED}✗ AppDir bundles Mesa driver libraries, which must come from the host:${NC}"
+    echo "$mesa_libs"
+    echo "If they came from the dependency cache, rebuild with --force."
+    exit 1
 fi
 
 # Desktop entry and AppStream metadata come from packaging/, as in the .deb/.rpm.
@@ -496,8 +495,6 @@ export XDG_CONFIG_DIRS="${HERE}/usr/etc/xdg:${XDG_CONFIG_DIRS:-/etc/xdg}"
 # Ensure GDK pixbuf loaders are properly configured
 export GDK_PIXBUF_MODULE_FILE="${HERE}/usr/lib/gdk-pixbuf-2.0/2.10.0/loaders.cache"
 
-# Mesa/DRI configuration for software rendering fallback
-export LIBGL_DRIVERS_PATH="${HERE}/usr/lib/dri"
 export LIBGL_ALWAYS_SOFTWARE=1
 export __EGL_VENDOR_LIBRARY_DIRS="${HERE}/usr/share/glvnd/egl_vendor.d:/usr/share/glvnd/egl_vendor.d"
 
