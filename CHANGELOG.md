@@ -1,3 +1,17 @@
+# Release v1.1.6
+
+**Release Date:** TBD
+
+---
+
+## Fixed
+
+- The AppImage opened a black window on Wayland on recent distributions such
+  as Fedora 45. It now opens normally. The AppImage is also about a third
+  smaller. Thanks to @Mikaela for reporting it.
+
+---
+
 # Release v1.1.5
 
 **Release Date:** 2026-12-16
