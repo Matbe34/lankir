@@ -1,6 +1,6 @@
 # Release v1.1.6
 
-**Release Date:** TBD
+**Release Date:** 2026-12-16
 
 ---
 
